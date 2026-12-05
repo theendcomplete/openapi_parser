@@ -1,0 +1,74 @@
+module OpenAPIParser
+  type readable_uri = URI::Generic | OpenURI::OpenRead
+  type validate_error = nil
+end
+                 
+module OpenAPIParser
+  module Schemas
+    class Schema < Base
+      attr_reader nullable: bool?
+    end
+  end
+end
+
+class OpenAPIParser::SchemaValidator::Base
+end
+
+class OpenAPIParser::SchemaValidator::StringValidator
+end
+
+class OpenAPIParser::SchemaValidator::IntegerValidator
+end
+
+class OpenAPIParser::SchemaValidator::FloatValidator
+end
+
+class OpenAPIParser::SchemaValidator::BooleanValidator
+end
+
+class OpenAPIParser::SchemaValidator::ObjectValidator
+end
+
+class OpenAPIParser::SchemaValidator::ArrayValidator
+end
+
+class OpenAPIParser::SchemaValidator::AnyOfValidator
+end
+
+class OpenAPIParser::SchemaValidator::AllOfValidator
+end
+
+class OpenAPIParser::SchemaValidator::OneOfValidator
+end
+
+class OpenAPIParser::SchemaValidator::IfThenElseValidator
+end
+
+class OpenAPIParser::SchemaValidator::NilValidator
+end
+
+class OpenAPIParser::SchemaValidator::UnspecifiedTypeValidator
+end
+
+class OpenAPIParser::Schemas::OpenAPI < OpenAPIParser::Schemas::Base 
+  attr_reader paths: untyped
+  attr_reader components: OpenAPIParser::Schemas::Components | nil
+end
+
+class OpenAPIParser::Schemas::Components < OpenAPIParser::Schemas::Base
+  attr_reader schemas: Hash[String, OpenAPIParser::Schemas::Schema] | nil
+end
+
+module OpenAPIParser::Expandable
+  def expand_reference: (OpenAPIParser::Schemas::OpenAPI root) -> nil
+end
+
+module OpenAPIParser::Findable
+  def find_object: (String reference) -> ::OpenAPIParser::Schemas::Schema
+end
+
+class OpenAPIParser::Schemas::Discriminator < OpenAPIParser::Schemas::Base
+  attr_reader property_name: (String | nil)
+  attr_reader mapping: Hash[String, String] 
+  attr_reader default_mapping: (String | nil)
+end

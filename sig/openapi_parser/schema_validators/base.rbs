@@ -1,0 +1,34 @@
+# Classes
+module OpenAPIParser
+  class SchemaValidator
+    class Base
+      @coerce_value: bool | nil
+      @regexps: Hash[String, Regexp]
+
+      attr_reader validatable: OpenAPIParser::SchemaValidator::Validatable
+
+      def initialize: (OpenAPIParser::SchemaValidator::Validatable validatable, (bool | nil) coerce_value) -> untyped
+      def coerce_and_validate: (Object _value, OpenAPIParser::Schemas::Schema _schema, **untyped) -> [untyped, (ValidateError | NotExistDiscriminatorMappedSchema | nil)]
+      def validate_discriminator_schema: (
+        OpenAPIParser::Schemas::Discriminator discriminator, 
+        Hash[String, untyped] value,
+        ?candidate_schemas: Array[OpenAPIParser::Schemas::Schema] | nil,
+        ?parent_discriminator_schemas: Array[OpenAPIParser::Schemas::Schema]
+      ) -> [Object | nil, OpenAPIParser::OpenAPIError | nil]
+      private def regexp: (String pattern) -> Regexp
+      private def discriminator_member_error: (
+        OpenAPIParser::Schemas::Discriminator?,
+        Object,
+        Hash[OpenAPIParser::Schemas::Schema, OpenAPIParser::OpenAPIError?]
+      ) -> OpenAPIParser::OpenAPIError?
+      private def resolve_discriminator_schema: (
+        OpenAPIParser::Schemas::Discriminator,
+        Hash[String, untyped],
+        Array[OpenAPIParser::Schemas::Schema]?
+      ) { (String) -> OpenAPIParser::Schemas::Schema? } -> [String?, OpenAPIParser::Schemas::Schema?]
+      private def find_loaded_discriminator_target: (OpenAPIParser::Schemas::OpenAPI, String) -> OpenAPIParser::Schemas::Schema?
+      private def default_mapping_target: (OpenAPIParser::Schemas::Discriminator discriminator) -> (String | nil)
+      private def legacy_nullable?: (OpenAPIParser::Schemas::Schema schema) -> bool?
+    end
+  end
+end

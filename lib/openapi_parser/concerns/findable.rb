@@ -1,3 +1,4 @@
+require 'cgi'
 require 'uri'
 
 module OpenAPIParser::Findable
@@ -9,19 +10,21 @@ module OpenAPIParser::Findable
     return find_remote_object(reference) if remote_reference
     return nil unless reference.start_with?(object_reference)
 
+    unescaped_reference = CGI.unescape(reference)
+
     @find_object_cache = {} unless defined? @find_object_cache
-    if (obj = @find_object_cache[reference])
+    if (obj = @find_object_cache[unescaped_reference])
       return obj
     end
 
-    if (child = _openapi_all_child_objects[reference])
-      @find_object_cache[reference] = child
+    if (child = _openapi_all_child_objects[unescaped_reference])
+      @find_object_cache[unescaped_reference] = child
       return child
     end
 
     _openapi_all_child_objects.values.each do |c|
-      if (obj = c.find_object(reference))
-        @find_object_cache[reference] = obj
+      if (obj = c.find_object(unescaped_reference))
+        @find_object_cache[unescaped_reference] = obj
         return obj
       end
     end
@@ -43,8 +46,8 @@ module OpenAPIParser::Findable
   private
 
     def find_remote_object(reference)
-      reference_uri = URI(reference)
-      fragment = reference_uri.fragment
+      uri, fragment = reference.split("#", 2)
+      reference_uri = URI(uri)
       reference_uri.fragment = nil
       root.load_another_schema(reference_uri).find_object("##{fragment}")
     end

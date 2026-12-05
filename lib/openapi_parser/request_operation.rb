@@ -65,7 +65,6 @@ class OpenAPIParser::RequestOperation
   # @param [OpenAPIParser::SchemaValidator::Options] options request validator options
   def validate_request_parameter(params, headers, options = nil)
     options ||= config.request_validator_options
-    path_item&.validate_request_parameter(params, headers, options)
     operation_object&.validate_request_parameter(params, headers, options)
   end
 
@@ -79,7 +78,8 @@ class OpenAPIParser::RequestOperation
     end
 
     def content_type
-      headers['Content-Type'].to_s.split(';').first.to_s
+      content_type_key = headers.keys.detect { |k| k.casecmp?('Content-Type') }
+      headers[content_type_key].to_s.split(';').first.to_s
     end
   end
 end

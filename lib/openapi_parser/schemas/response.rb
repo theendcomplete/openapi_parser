@@ -6,9 +6,13 @@ module OpenAPIParser::Schemas
 
     openapi_attr_values :description
 
+    # @!attribute [r] summary
+    #   @return [String, nil] short summary of the response (OpenAPI 3.2+)
+    openapi_attr_value :summary
+
     # @!attribute [r] content
     #   @return [Hash{String => MediaType}, nil] content_type to MediaType hash
-    openapi_attr_hash_object :content, MediaType, reference: false
+    openapi_attr_hash_object :content, MediaType, reference: OpenAPIParser::MediaTypeSelectable::CONTENT_REFERENCE
 
     # @!attribute [r] headers
     #   @return [Hash{String => Header}, nil] header string to Header
@@ -21,12 +25,14 @@ module OpenAPIParser::Schemas
 
       media_type = select_media_type(response_body.content_type)
       unless media_type
-        raise ::OpenAPIParser::NotExistContentTypeDefinition, object_reference if response_validate_options.strict
+        if response_validate_options.strict && response_body_not_blank(response_body)
+          raise ::OpenAPIParser::NotExistContentTypeDefinition, object_reference
+        end
 
-        return nil
+        return true
       end
 
-      options = ::OpenAPIParser::SchemaValidator::Options.new # response validator not support any options
+      options = ::OpenAPIParser::SchemaValidator::Options.new(**response_validate_options.validator_options)
       media_type.validate_parameter(response_body.response_data, options)
     end
 
@@ -38,6 +44,11 @@ module OpenAPIParser::Schemas
     end
 
     private
+
+      # @param [OpenAPIParser::RequestOperation::ValidatableResponseBody]
+      def response_body_not_blank(response_body)
+        !(response_body.response_data.nil? || response_body.response_data.empty?)
+      end
 
       # @param [Hash] response_headers
       def validate_header(response_headers)

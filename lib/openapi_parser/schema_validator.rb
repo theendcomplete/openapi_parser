@@ -1,17 +1,22 @@
-require_relative 'schema_validators/options'
-require_relative 'schema_validators/enumable'
-require_relative 'schema_validators/minimum_maximum'
-require_relative 'schema_validators/base'
-require_relative 'schema_validators/string_validator'
-require_relative 'schema_validators/integer_validator'
-require_relative 'schema_validators/float_validator'
-require_relative 'schema_validators/boolean_validator'
-require_relative 'schema_validators/object_validator'
-require_relative 'schema_validators/array_validator'
-require_relative 'schema_validators/any_of_validator'
-require_relative 'schema_validators/all_of_validator'
-require_relative 'schema_validators/one_of_validator'
-require_relative 'schema_validators/nil_validator'
+require_relative 'schema_validator/options'
+require_relative 'schema_validator/enumable'
+require_relative 'schema_validator/minimum_maximum'
+require_relative 'schema_validator/multiple_of'
+require_relative 'schema_validator/properties_number'
+require_relative 'schema_validator/base'
+require_relative 'schema_validator/string_validator'
+require_relative 'schema_validator/integer_validator'
+require_relative 'schema_validator/float_validator'
+require_relative 'schema_validator/boolean_validator'
+require_relative 'schema_validator/object_validator'
+require_relative 'schema_validator/array_validator'
+require_relative 'schema_validator/any_of_validator'
+require_relative 'schema_validator/all_of_validator'
+require_relative 'schema_validator/one_of_validator'
+require_relative 'schema_validator/if_then_else_validator'
+require_relative 'schema_validator/nil_validator'
+require_relative 'schema_validator/type_mismatch_validator'
+require_relative 'schema_validator/unspecified_type_validator'
 
 class OpenAPIParser::SchemaValidator
   # validate value by schema
@@ -34,6 +39,11 @@ class OpenAPIParser::SchemaValidator
 
   include Validatable
 
+  # Types to pick from for a schema without `type`. integer comes before
+  # number so that an Integer is checked as an integer.
+  VALUE_TYPES = %w[object array string integer number boolean].freeze
+  CONST_KEY = 'const'.freeze
+
   class << self
     # validate schema data
     # @param [Hash] value
@@ -43,6 +53,16 @@ class OpenAPIParser::SchemaValidator
     def validate(value, schema, options)
       new(value, schema, options).validate_data
     end
+
+    # @param [Object] value
+    # @return [Boolean] whether the value is one of the JSON types. A coerced
+    #   value of another class, like DateTime, is not.
+    def json_value?(value)
+      case value
+      when Hash, Array, String, Numeric, true, false, nil then true
+      else false
+      end
+    end
   end
 
   # @param [Hash] value
@@ -51,8 +71,10 @@ class OpenAPIParser::SchemaValidator
   def initialize(value, schema, options)
     @value = value
     @schema = schema
+    @allow_empty_date_and_datetime = options.allow_empty_date_and_datetime
     @coerce_value = options.coerce_value
     @datetime_coerce_class = options.datetime_coerce_class
+    @date_coerce_class = options.date_coerce_class
   end
 
   # execute validate data
@@ -69,17 +91,32 @@ class OpenAPIParser::SchemaValidator
   # @param [OpenAPIParser::Schemas::Schema] schema
   def validate_schema(value, schema, **keyword_args)
     return [value, nil] unless schema
+    return validate_schema_with_ref(value, schema, **keyword_args) if schema.is_a?(OpenAPIParser::Schemas::SchemaWithRef)
 
-    if (v = validator(value, schema))
-      if keyword_args.empty?
-        return v.coerce_and_validate(value, schema)
-      else
-        return v.coerce_and_validate(value, schema, **keyword_args)
+    if schema.respond_to?(:raw_schema)
+      raw_schema = schema.raw_schema
+      # 3.1: a boolean schema accepts (`true`) or rejects (`false`) any value,
+      # including null.
+      return [value, nil] if raw_schema == true
+      return [nil, OpenAPIParser::FalseSchemaError.new(schema.object_reference)] if raw_schema == false
+
+      # 3.1: `const` pins the value to exactly that constant. Checked before
+      # type dispatch so it applies uniformly across primitives. Detection
+      # uses raw_schema so an intentional `const: null` is honored.
+      if raw_schema.is_a?(Hash) && raw_schema.key?(CONST_KEY) && value != schema.const
+        return [nil, OpenAPIParser::ValidateError.new(value, "const #{schema.const.inspect}", schema.object_reference)]
       end
     end
 
-    # unknown return error
-    OpenAPIParser::ValidateError.build_error_result(value, schema)
+    # `not` rejects a value that is valid against its schema.
+    if schema.respond_to?(:not) && schema.not.is_a?(OpenAPIParser::Schemas::Schema)
+      _, not_error = validate_trial(value, schema.not)
+      return [nil, OpenAPIParser::NotSchemaMatched.new(value, schema.not.object_reference)] unless not_error
+    end
+
+    return validate_composition(value, schema, **keyword_args) if composition_validators(schema).any?
+
+    validate_without_composition(value, schema, **keyword_args)
   end
 
   # validate integer value by schema
@@ -90,16 +127,180 @@ class OpenAPIParser::SchemaValidator
     integer_validator.coerce_and_validate(value, schema)
   end
 
+  # @param [Object] value
+  # @param [OpenAPIParser::Schemas::Schema] schema
+  # @return [Boolean] whether the value is valid as it is, without coerce_value
+  def valid_without_coercion?(value, schema)
+    @validator_without_coercion ||= self.class.new(value, schema, Options.new(allow_empty_date_and_datetime: @allow_empty_date_and_datetime))
+    _value, err = @validator_without_coercion.validate_schema(value, schema)
+    err.nil?
+  end
+
+  # Run the steps in order, each with the value coerced by the steps before it.
+  # Keywords check JSON values. A coerced value of another class, like DateTime,
+  # is only the output form, so the later steps check the original value.
+  # @param [Object] value
+  # @param [Array<Proc>] steps each takes a value and returns coerced value and error
+  # @return [Array] coerced value and error
+  def validate_in_order(value, steps)
+    each_in_order(value, steps) { |input, step| step.call(input) }
+  end
+
+  # validate_in_order for schemas, each checked with validate_schema.
+  # @param [Object] value
+  # @param [Array<OpenAPIParser::Schemas::Schema>] schemas
+  # @return [Array] coerced value and error
+  def validate_schemas_in_order(value, schemas, **keyword_args)
+    each_in_order(value, schemas) { |input, s| validate_schema(input, s, **keyword_args) }
+  end
+
+  # Validate a value with a check that can fail without failing the whole
+  # value, like an `anyOf` member. With coerce_value, the check runs on a copy
+  # of the Hashes and Arrays in the value, so a failed check leaves the value
+  # unchanged. Pass the result of the check that is used to adopt.
+  # @param [Object] value
+  # @param [OpenAPIParser::Schemas::Schema] schema
+  # @return [Array] coerced value and error
+  def validate_trial(value, schema)
+    return validate_schema(value, schema) unless @coerce_value
+
+    validate_schema(copy_containers(value), schema)
+  end
+
+  # Write the result of a used trial back into the value, as a passed check
+  # does without a trial. Other values are returned as they are.
+  # @param [Object] value the value given to validate_trial
+  # @param [Object] coerced the value returned by validate_trial
+  # @return [Object] the value to return
+  def adopt(value, coerced)
+    return coerced unless @coerce_value
+
+    if (value.is_a?(Hash) && coerced.is_a?(Hash)) || (value.is_a?(Array) && coerced.is_a?(Array))
+      value.replace(coerced)
+    else
+      coerced
+    end
+  end
+
   private
+
+    # The loop of validate_in_order. The block checks the input with an item
+    # and returns coerced value and error.
+    # @return [Array] coerced value and error
+    def each_in_order(value, items)
+      current = value
+      items.each do |item|
+        current_is_json = OpenAPIParser::SchemaValidator.json_value?(current)
+        returned, err = yield(current_is_json ? current : value, item)
+        return [nil, err] if err
+
+        current = returned if current_is_json
+      end
+      [current, nil]
+    end
+
+    # Copy the Hashes and Arrays at every level with dup, which keeps their
+    # classes. Other values are shared, because coercion replaces them rather
+    # than changing them.
+    def copy_containers(value)
+      case value
+      when Hash
+        copy = value.dup
+        value.each { |k, v| copy[k] = copy_containers(v) }
+        copy
+      when Array
+        copy = value.dup
+        value.each_with_index { |v, i| copy[i] = copy_containers(v) }
+        copy
+      else
+        value
+      end
+    end
+
+    # `$ref` and the keywords next to it both apply. The one with `type` goes first,
+    # so that the other sees the coerced value.
+    # @return [Array] coerced value and error
+    def validate_schema_with_ref(value, schema, **keyword_args)
+      target = schema.ref_target
+      return validate_schema(value, schema.ref_siblings, **keyword_args) unless target.is_a?(OpenAPIParser::Schemas::Schema)
+
+      schemas = [target, schema.ref_siblings].partition(&:type).flatten
+      validate_schemas_in_order(value, schemas, **keyword_args)
+    end
+
+    # @return [Array<OpenAPIParser::SchemaValidator::Base>]
+    def composition_validators(schema)
+      validators = []
+      validators << any_of_validator if schema.any_of
+      validators << all_of_validator if schema.all_of
+      validators << one_of_validator if schema.one_of
+      validators << if_then_else_validator if schema.if_schema
+      validators
+    end
+
+    # All the keywords in a schema apply to the value, so the composition
+    # keywords and the keywords next to them are all checked.
+    # `type` goes first, so that the other steps see the coerced value.
+    # @return [Array] coerced value and error
+    def validate_composition(value, schema, **keyword_args)
+      composition_steps = composition_validators(schema).map do |v|
+        ->(input) { v.coerce_and_validate(input, schema, **keyword_args) }
+      end
+      # Skip discriminator dispatch when checking sibling keywords.
+      parents = (keyword_args[:parent_discriminator_schemas] || []) + [schema]
+      other_step = ->(input) { validate_without_composition(input, schema, **keyword_args, parent_discriminator_schemas: parents) }
+
+      validate_in_order(value, schema.type ? [other_step, *composition_steps] : [*composition_steps, other_step])
+    end
+
+    # @return [Array] coerced value and error
+    def validate_without_composition(value, schema, **keyword_args)
+      return coerce_into_type_array(value, schema, **keyword_args) if coerce_into_type_array?(value, schema)
+
+      if (v = validator(value, schema))
+        if keyword_args.empty?
+          return v.coerce_and_validate(value, schema)
+        else
+          return v.coerce_and_validate(value, schema, **keyword_args)
+        end
+      end
+
+      # unknown return error
+      OpenAPIParser::ValidateError.build_error_result(value, schema)
+    end
 
     # @return [OpenAPIParser::SchemaValidator::Base, nil]
     def validator(value, schema)
-      return any_of_validator if schema.any_of
-      return all_of_validator if schema.all_of
-      return one_of_validator if schema.one_of
       return nil_validator if value.nil?
 
-      case schema.type
+      # 3.1: `format: binary` with `string` in an array-form `type` accepts a
+      # non-String object such as an uploaded file, the same way as a single
+      # `type: string`. The string validator skips the check for `binary`.
+      return string_validator if binary_string_in_type_array?(value, schema)
+
+      # 3.1: pick the type from an Array whose primitive class matches the
+      # value, then dispatch as if it were a single-type schema. If nothing
+      # matches we still pick a candidate so the relevant validator emits
+      # a sensible error rather than silently accepting via the unspecified
+      # fallback.
+      effective_type = schema.type
+      if effective_type.is_a?(Array)
+        matched = pick_type(value, effective_type, schema)
+        return type_mismatch_validator if matched.nil?
+
+        effective_type = matched
+      end
+
+      # JSON Schema applies each keyword when the value has the type the
+      # keyword is for, whether or not `type` is set.
+      effective_type ||= pick_type(value, VALUE_TYPES, schema)
+
+      validator_for_type(effective_type)
+    end
+
+    # @return [OpenAPIParser::SchemaValidator::Base]
+    def validator_for_type(type)
+      case type
       when 'string'
         string_validator
       when 'integer'
@@ -112,13 +313,76 @@ class OpenAPIParser::SchemaValidator
         object_validator
       when 'array'
         array_validator
+      when 'null'
+        # 3.1: only nil values are valid here. nil is handled earlier in
+        # this method, so a non-nil value reaching this branch is a type
+        # mismatch that should fail validation.
+        type_mismatch_validator
       else
-        nil
+        unspecified_type_validator
+      end
+    end
+
+    # 3.1: a non-String value for an array-form `type` that lists `string`
+    # with `format: binary`, such as an uploaded file object.
+    def binary_string_in_type_array?(value, schema)
+      return false if value.is_a?(String)
+
+      schema.format == 'binary' && schema.type.is_a?(Array) && schema.type.include?('string')
+    end
+
+    # 3.1: when coercing, a value whose class matches no listed type is tried
+    # against each listed type, the same way a single `type` coerces it.
+    # Request params arrive as Strings ("5" for `type: [integer, "null"]`),
+    # and a single `type: integer` also coerces a Float such as 1.0.
+    # nil is left to the nil validator, as it is for a single `type`.
+    # @return [Boolean]
+    def coerce_into_type_array?(value, schema)
+      return false unless @coerce_value && !value.nil?
+
+      schema.type.is_a?(Array) && pick_type(value, schema.type, schema).nil?
+    end
+
+    # 3.1: returns the first listed type that coerces, or the first type's error.
+    # @return [Array] coerced value and error
+    def coerce_into_type_array(value, schema, **keyword_args)
+      first_error = nil
+      (schema.type - ['null']).each do |type|
+        v = validator_for_type(type)
+        coerced, err = if keyword_args.empty?
+                         v.coerce_and_validate(value, schema)
+                       else
+                         v.coerce_and_validate(value, schema, **keyword_args)
+                       end
+        return [coerced, nil] if err.nil?
+
+        first_error ||= err
+      end
+      return [nil, first_error] if first_error
+
+      type_mismatch_validator.coerce_and_validate(value, schema)
+    end
+
+    def type_mismatch_validator
+      @type_mismatch_validator ||= OpenAPIParser::SchemaValidator::TypeMismatchValidator.new(self, @coerce_value)
+    end
+
+    def pick_type(value, types, schema)
+      types.find do |t|
+        case t
+        when 'string'  then value.is_a?(String)
+        when 'integer' then integer_validator.integer?(value, schema)
+        when 'number'  then value.is_a?(Numeric)
+        when 'boolean' then value == true || value == false
+        when 'array'   then value.is_a?(Array)
+        when 'object'  then value.is_a?(Hash)
+        when 'null'    then value.nil?
+        end
       end
     end
 
     def string_validator
-      @string_validator ||= OpenAPIParser::SchemaValidator::StringValidator.new(self, @coerce_value, @datetime_coerce_class)
+      @string_validator ||= OpenAPIParser::SchemaValidator::StringValidator.new(self, @allow_empty_date_and_datetime, @coerce_value, @datetime_coerce_class, @date_coerce_class)
     end
 
     def integer_validator
@@ -153,7 +417,15 @@ class OpenAPIParser::SchemaValidator
       @one_of_validator ||= OpenAPIParser::SchemaValidator::OneOfValidator.new(self, @coerce_value)
     end
 
+    def if_then_else_validator
+      @if_then_else_validator ||= OpenAPIParser::SchemaValidator::IfThenElseValidator.new(self, @coerce_value)
+    end
+
     def nil_validator
       @nil_validator ||= OpenAPIParser::SchemaValidator::NilValidator.new(self, @coerce_value)
+    end
+
+    def unspecified_type_validator
+      @unspecified_type_validator ||= OpenAPIParser::SchemaValidator::UnspecifiedTypeValidator.new(self, @coerce_value)
     end
 end

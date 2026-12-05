@@ -75,7 +75,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
 
         expect { request_operation.validate_request_body(content_type, params) }.to raise_error do |e|
           expect(e).to be_kind_of(OpenAPIParser::ValidateError)
-          expect(e.message).to end_with("expected #{key}, but received #{value.class}: #{value}")
+          expect(e.message).to end_with("expected #{key}, but received #{value.class}: #{value.inspect}")
         end
       end
     end
@@ -208,6 +208,40 @@ RSpec.describe OpenAPIParser::SchemaValidator do
           end
         end
       end
+
+      context 'anyOf with nullable' do
+        subject { request_operation.validate_request_body(content_type, { 'any_of_with_nullable' => params }) }
+
+        context 'integer' do
+          let(:params) { 1 }
+
+          it { expect(subject).to eq({ 'any_of_with_nullable' => 1 }) }
+        end
+
+        context 'null' do
+          let(:params) { nil }
+
+          it { expect(subject).to eq({ 'any_of_with_nullable' => nil }) }
+        end
+
+        context 'invalid' do
+          let(:params) { 'foo' }
+
+          it { expect { subject }.to raise_error(OpenAPIParser::NotAnyOf) }
+        end
+      end
+
+      context 'unspecified_type' do
+        it do
+          expect(request_operation.validate_request_body(content_type, { 'unspecified_type' => "foo" })).
+            to eq({ 'unspecified_type' => "foo" })
+        end
+
+        it do
+          expect(request_operation.validate_request_body(content_type, { 'unspecified_type' => [1, 2] })).
+            to eq({ 'unspecified_type' => [1, 2] })
+        end
+      end
     end
 
     describe 'object' do
@@ -242,7 +276,14 @@ RSpec.describe OpenAPIParser::SchemaValidator do
         it 'not include enum' do
           expect { request_operation.validate_request_body(content_type, { 'enum_string' => 'x' }) }.to raise_error do |e|
             expect(e.kind_of?(OpenAPIParser::NotEnumInclude)).to eq true
-            expect(e.message.start_with?("x isn't include enum")).to eq true
+            expect(e.message.start_with?("\"x\" isn't part of the enum")).to eq true
+          end
+        end
+
+        it 'not include enum (empty string)' do
+          expect { request_operation.validate_request_body(content_type, { 'enum_string' => '' }) }.to raise_error do |e|
+            expect(e.kind_of?(OpenAPIParser::NotEnumInclude)).to eq true
+            expect(e.message.start_with?("\"\" isn't part of the enum")).to eq true
           end
         end
       end
@@ -258,7 +299,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
         it 'not include enum' do
           expect { request_operation.validate_request_body(content_type, { 'enum_integer' => 3 }) }.to raise_error do |e|
             expect(e.kind_of?(OpenAPIParser::NotEnumInclude)).to eq true
-            expect(e.message.start_with?("3 isn't include enum")).to eq true
+            expect(e.message.start_with?("3 isn't part of the enum")).to eq true
           end
         end
       end
@@ -274,7 +315,21 @@ RSpec.describe OpenAPIParser::SchemaValidator do
         it 'not include enum' do
           expect { request_operation.validate_request_body(content_type, { 'enum_number' => 1.1 }) }.to raise_error do |e|
             expect(e.kind_of?(OpenAPIParser::NotEnumInclude)).to eq true
-            expect(e.message.start_with?("1.1 isn't include enum")).to eq true
+            expect(e.message.start_with?("1.1 isn't part of the enum")).to eq true
+          end
+        end
+      end
+
+      context 'enum boolean' do
+        it 'include enum' do
+          expect(request_operation.validate_request_body(content_type, { 'enum_boolean' => true })).
+            to eq({ 'enum_boolean' => true })
+        end
+
+        it 'not include enum' do
+          expect { request_operation.validate_request_body(content_type, { 'enum_boolean' => false }) }.to raise_error do |e|
+            expect(e.kind_of?(OpenAPIParser::NotEnumInclude)).to eq true
+            expect(e.message.start_with?("false isn't part of the enum")).to eq true
           end
         end
       end
@@ -336,6 +391,30 @@ RSpec.describe OpenAPIParser::SchemaValidator do
       end
     end
 
+    describe 'allOf with nullable' do
+      context 'with nullable' do
+        subject { request_operation.validate_request_body(content_type, { 'all_of_with_nullable' => params }) }
+
+        context 'integer' do
+          let(:params) { 1 }
+
+          it { expect(subject).to eq({ 'all_of_with_nullable' => 1 }) }
+        end
+
+        context 'null' do
+          let(:params) { nil }
+
+          it { expect(subject).to eq({ 'all_of_with_nullable' => nil }) }
+        end
+
+        context 'invalid' do
+          let(:params) { 'foo' }
+
+          it { expect { subject }.to raise_error(::OpenAPIParser::ValidateError) }
+        end
+      end
+    end
+
     describe 'one_of' do
       context 'normal' do
         subject { request_operation.validate_request_body(content_type, { 'one_of_data' => params }) }
@@ -347,16 +426,16 @@ RSpec.describe OpenAPIParser::SchemaValidator do
           }
         end
         let(:params) { correct_params }
-  
+
         it { expect(subject).not_to eq nil }
-  
+
         context 'no schema matched' do
           let(:params) do
             {
               'integer_1' => 42,
             }
           end
-  
+
           it do
             expect { subject }.to raise_error do |e|
               expect(e.kind_of?(OpenAPIParser::NotOneOf)).to eq true
@@ -364,7 +443,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
             end
           end
         end
-  
+
         context 'multiple schema matched' do
           let(:params) do
             {
@@ -373,14 +452,14 @@ RSpec.describe OpenAPIParser::SchemaValidator do
               'string_1' => 'string_1',
             }
           end
-  
+
           it do
             expect { subject }.to raise_error do |e|
               expect(e.kind_of?(OpenAPIParser::NotOneOf)).to eq true
               expect(e.message.include?("isn't one of")).to eq true
             end
           end
-        end  
+        end
       end
 
       context 'with discriminator' do
@@ -390,12 +469,34 @@ RSpec.describe OpenAPIParser::SchemaValidator do
           {
             'objType' => 'obj1',
             'name' => 'name',
-            'integer_1' => 42,  
+            'integer_1' => 42,
           }
         end
         let(:params) { correct_params }
-  
+
         it { expect(subject).not_to eq nil }
+      end
+
+      context 'with nullable' do
+        subject { request_operation.validate_request_body(content_type, { 'one_of_with_nullable' => params }) }
+
+        context 'integer' do
+          let(:params) { 1 }
+
+          it { expect(subject).to eq({ 'one_of_with_nullable' => 1 }) }
+        end
+
+        context 'null' do
+          let(:params) { nil }
+
+          it { expect(subject).to eq({ 'one_of_with_nullable' => nil }) }
+        end
+
+        context 'invalid' do
+          let(:params) { 'foo' }
+
+          it { expect { subject }.to raise_error(OpenAPIParser::NotOneOf) }
+        end
       end
     end
 
@@ -403,20 +504,6 @@ RSpec.describe OpenAPIParser::SchemaValidator do
       expect { request_operation.validate_request_body(content_type, { 'unknown' => 1 }) }.to raise_error do |e|
         expect(e).to be_kind_of(OpenAPIParser::NotExistPropertyDefinition)
         expect(e.message).to end_with("does not define properties: unknown")
-      end
-    end
-
-    describe 'invalid type' do
-      let(:root) { OpenAPIParser.parse(invalid_schema, config) }
-      let(:invalid_schema) do
-        data = normal_schema
-        data['paths']['/validate']['post']['requestBody']['content']['application/json']['schema'].delete 'type'
-        data
-      end
-
-      it do
-        params = { 'string' => 'str' }
-        expect { request_operation.validate_request_body(content_type, params) }.to raise_error(OpenAPIParser::ValidateError)
       end
     end
   end
@@ -430,7 +517,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
     let(:http_method) { :get }
     let(:request_path) { '/string_params_coercer' }
     let(:request_operation) { root.request_operation(http_method, request_path) }
-    let(:params) { { key.to_s => value.to_s } }
+    let(:params) { { key.to_s => value&.to_s } }
 
     let(:nested_array) do
       [
@@ -484,12 +571,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
           nested_array = params['nested_array']
           first_data = nested_array[0]
           expect(first_data['update_time'].class).to eq DateTime
-
-          if Gem::Version.create(RUBY_VERSION) <= Gem::Version.create('2.4.0')
-            expect(first_data['per_page'].class).to eq Fixnum # rubocop:disable Lint/UnifiedInteger
-          else
-            expect(first_data['per_page'].class).to eq Integer
-          end
+          expect(first_data['per_page'].class).to eq Integer
         end
       end
 
@@ -514,6 +596,28 @@ RSpec.describe OpenAPIParser::SchemaValidator do
 
         it do
           expect { subject }.to raise_error(OpenAPIParser::ValidateError)
+        end
+      end
+
+      context 'anyOf' do
+        where(:before_value, :result_value) do
+          [
+            [true, true],
+            ['true', true],
+            ['3.5', 3.5],
+            [3.5, 3.5],
+            [10, 10],
+            ['10', 10],
+            %w[pineapple pineapple]
+          ]
+        end
+
+        with_them do
+          let(:params) { { 'any_of' => before_value } }
+          it do
+            expect(subject).to eq({ 'any_of' => result_value })
+            expect(params['any_of']).to eq result_value
+          end
         end
       end
     end
@@ -611,6 +715,15 @@ RSpec.describe OpenAPIParser::SchemaValidator do
     context 'number' do
       let(:key) { 'number_1' }
 
+      context 'null value is valid' do
+        let(:value) { nil }
+
+        it do
+          expect(subject).to eq({ key.to_s => nil })
+          expect(params[key]).to eq(nil)
+        end
+      end
+
       context 'coerces valid values for number param' do
         where(:before_value, :result_value) do
           [
@@ -665,27 +778,15 @@ RSpec.describe OpenAPIParser::SchemaValidator do
           nested_array = params['nested_array']
           first_data = nested_array[0]
           expect(first_data['update_time'].class).to eq String
-          if Gem::Version.create(RUBY_VERSION) <= Gem::Version.create('2.4.0')
-            expect(first_data['per_page'].class).to eq Fixnum # rubocop:disable Lint/UnifiedInteger
-          else
-            expect(first_data['per_page'].class).to eq Integer
-          end
+          expect(first_data['per_page'].class).to eq Integer
 
           second_data = nested_array[1]
           expect(second_data['update_time'].class).to eq String
-          if Gem::Version.create(RUBY_VERSION) <= Gem::Version.create('2.4.0')
-            expect(first_data['per_page'].class).to eq Fixnum # rubocop:disable Lint/UnifiedInteger
-          else
-            expect(first_data['per_page'].class).to eq Integer
-          end
+          expect(first_data['per_page'].class).to eq Integer
           expect(second_data['threshold'].class).to eq Float
 
           third_data = nested_array[2]
-          if Gem::Version.create(RUBY_VERSION) <= Gem::Version.create('2.4.0')
-            expect(first_data['per_page'].class).to eq Fixnum # rubocop:disable Lint/UnifiedInteger
-          else
-            expect(first_data['per_page'].class).to eq Integer
-          end
+          expect(first_data['per_page'].class).to eq Integer
           expect(third_data['threshold'].class).to eq Float
 
           expect(first_data['nested_coercer_object']['update_time'].class).to eq String
@@ -728,7 +829,7 @@ RSpec.describe OpenAPIParser::SchemaValidator do
       context 'invalid datetime raise validation error' do
         let(:params) { { 'datetime_string' => 'honoka' } }
 
-        it { expect { subject }.to raise_error(OpenAPIParser::ValidateError) }
+        it { expect { subject }.to raise_error(OpenAPIParser::InvalidDateTimeFormat) }
       end
 
       context "don't change object type" do
@@ -763,6 +864,36 @@ RSpec.describe OpenAPIParser::SchemaValidator do
         end
       end
     end
+
+    context 'anyOf' do
+      let(:key) { 'any_of' }
+
+      context 'coerces valid values for any_of param' do
+        where(:before_value, :result_value) do
+          [
+            ['true', true],
+            ['3.5', 3.5],
+            ['10', 10]
+          ]
+        end
+
+        with_them do
+          let(:value) { before_value }
+          it do
+            expect(subject).to eq({ key.to_s => result_value })
+            expect(params[key]).to eq result_value
+          end
+        end
+      end
+
+      context 'invalid values' do
+        let(:value) { 'pineapple' }
+
+        it do
+          expect { subject }.to raise_error(OpenAPIParser::NotAnyOf)
+        end
+      end
+    end
   end
 
   describe 'coerce path parameter' do
@@ -771,10 +902,10 @@ RSpec.describe OpenAPIParser::SchemaValidator do
     let(:content_type) { 'application/json' }
     let(:request_operation) { root.request_operation(http_method, request_path) }
     let(:http_method) { :get }
-    let(:request_path) { '/coerce_path_params/1' }
     let(:config) { { coerce_value: true } }
 
-    context 'correct' do
+    context 'correct in operation object' do
+      let(:request_path) { '/coerce_path_params/1' }
       it do
         expect(request_operation.path_params).to eq({ 'integer' => '1' })
 
@@ -782,6 +913,46 @@ RSpec.describe OpenAPIParser::SchemaValidator do
 
         expect(request_operation.path_params).to eq({ 'integer' => 1 })
       end
+    end
+
+    context 'correct in path item object' do
+      let(:request_path) { '/coerce_path_params_in_path_item/1' }
+      it do
+        expect(request_operation.path_params).to eq({ 'integer' => '1' })
+
+        subject
+
+        expect(request_operation.path_params).to eq({ 'integer' => 1 })
+      end
+    end
+  end
+
+  describe 'coerce query parameter' do
+    subject { request_operation.validate_request_parameter(params, headers) }
+
+    let(:root) { OpenAPIParser.parse(normal_schema, config) }
+    let(:content_type) { 'application/json' }
+
+    let(:http_method) { :get }
+    let(:request_path) { '/coerce_query_prams_in_operation_and_path_item' }
+    let(:request_operation) { root.request_operation(http_method, request_path) }
+    let(:params) { {} }
+    let(:headers) { {} }
+    let(:config) { { coerce_value: true } }
+
+    context 'correct in all params' do
+      let(:params) { {'operation_integer' => '1', 'path_item_integer' => '2'} }
+      let(:correct) { {'operation_integer' => 1, 'path_item_integer' => 2} }
+      it { expect(subject).to eq(correct) }
+    end
+
+    context 'invalid operation integer only' do
+      let(:params) { {'operation_integer' => '1'} }
+      it { expect{subject}.to raise_error(OpenAPIParser::NotExistRequiredKey) }
+    end
+    context 'invalid path_item integer only' do
+      let(:params) { {'path_item_integer' => '2'} }
+      it { expect{subject}.to raise_error(OpenAPIParser::NotExistRequiredKey) }
     end
   end
 
@@ -847,6 +1018,352 @@ RSpec.describe OpenAPIParser::SchemaValidator do
       subject { ValidatableTest.new.validate_integer(nil, nil) }
 
       it { expect { subject }.to raise_error(StandardError).with_message('implement') }
+    end
+  end
+
+  describe 'const semantic (3.1)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+    let(:schema) do
+      raw = {
+        'openapi' => '3.1.0',
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => { 'schemas' => { 'Fixed' => { 'type' => 'string', 'const' => 'fixed' } } },
+      }
+      OpenAPIParser.parse(raw, strict_reference_validation: false).components.schemas['Fixed']
+    end
+
+    context 'when value equals const' do
+      it 'passes validation' do
+        expect(OpenAPIParser::SchemaValidator.validate('fixed', schema, options)).to eq 'fixed'
+      end
+    end
+
+    context 'when value does not equal const' do
+      it 'raises a validation error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate('different', schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError)
+      end
+    end
+  end
+
+  describe 'type: "null" semantic (3.1)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+    let(:schema) do
+      raw = {
+        'openapi' => '3.1.0',
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => { 'schemas' => { 'Nullable' => { 'type' => 'null' } } },
+      }
+      OpenAPIParser.parse(raw, strict_reference_validation: false).components.schemas['Nullable']
+    end
+
+    context 'when value is nil' do
+      it 'passes validation without nullable' do
+        result = OpenAPIParser::SchemaValidator.validate(nil, schema, options)
+        expect(result).to eq nil
+      end
+    end
+
+    context 'when value is not nil' do
+      it 'raises a type-mismatch error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate('not nil', schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError)
+      end
+    end
+  end
+
+  describe 'array-form type semantic (3.1)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+    let(:schema) do
+      raw = {
+        'openapi' => '3.1.0',
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => { 'schemas' => { 'NullableString' => { 'type' => ['string', 'null'] } } },
+      }
+      OpenAPIParser.parse(raw, strict_reference_validation: false).components.schemas['NullableString']
+    end
+
+    context 'when value is nil and array contains "null"' do
+      it 'passes validation' do
+        expect(OpenAPIParser::SchemaValidator.validate(nil, schema, options)).to eq nil
+      end
+    end
+
+    context 'when value matches one of the listed types' do
+      it 'passes validation' do
+        expect(OpenAPIParser::SchemaValidator.validate('hello', schema, options)).to eq 'hello'
+      end
+    end
+
+    context 'when value matches no listed type' do
+      it 'raises a type-mismatch error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate(42, schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError)
+      end
+    end
+  end
+
+  describe 'array-form type coercion (3.1)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(coerce_value: true) }
+    let(:target) { { 'type' => ['integer', 'null'], 'minimum' => 0 } }
+    let(:schema) do
+      raw = {
+        'openapi' => '3.1.0',
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => { 'schemas' => { 'Target' => target } },
+      }
+      OpenAPIParser.parse(raw, strict_reference_validation: false).components.schemas['Target']
+    end
+
+    context 'when a String coerces into a listed type' do
+      it 'returns the coerced value' do
+        expect(OpenAPIParser::SchemaValidator.validate('5', schema, options)).to eq 5
+      end
+    end
+
+    context 'when a Float is given for a listed integer' do
+      it 'coerces it the same way as a single integer type' do
+        expect(OpenAPIParser::SchemaValidator.validate(100000.0, schema, options)).to eql 100000
+      end
+    end
+
+    context 'when a Float with a fractional part is given for a listed integer' do
+      it 'raises a validation error the same way as a single integer type' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate(1.5, schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError, /but received Float: 1.5/)
+      end
+    end
+
+    context 'when an earlier listed type does not coerce' do
+      let(:target) { { 'type' => ['integer', 'boolean'] } }
+
+      it 'tries the next listed type' do
+        expect(OpenAPIParser::SchemaValidator.validate('true', schema, options)).to eq true
+      end
+    end
+
+    context 'when string is listed' do
+      let(:target) { { 'type' => ['integer', 'string'] } }
+
+      it 'keeps the String' do
+        expect(OpenAPIParser::SchemaValidator.validate('5', schema, options)).to eq '5'
+      end
+    end
+
+    context 'when no listed type coerces' do
+      it 'raises the first type error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate('abc', schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError, /integer/)
+      end
+    end
+
+    context 'when the coerced value violates a constraint' do
+      it 'raises a validation error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate('-1', schema, options)
+        end.to raise_error(OpenAPIParser::LessThanMinimum)
+      end
+    end
+
+    context 'when nil is given and null is not listed' do
+      let(:target) { { 'type' => ['integer', 'string'] } }
+
+      it 'raises a not-null error the same way as a single type' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate(nil, schema, options)
+        end.to raise_error(OpenAPIParser::NotNullError)
+      end
+    end
+
+    context 'when coerce_value is off' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+
+      it 'raises a type-mismatch error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate('5', schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError)
+      end
+    end
+  end
+
+  describe 'array-form type with format: binary (3.1)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+    let(:target) { { 'type' => ['string', 'null'], 'format' => 'binary' } }
+    let(:schema) do
+      raw = {
+        'openapi' => '3.1.0',
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => { 'schemas' => { 'Target' => target } },
+      }
+      OpenAPIParser.parse(raw, strict_reference_validation: false).components.schemas['Target']
+    end
+
+    context 'when an arbitrary object except String is given' do
+      it 'passes validation the same way as a single string type' do
+        value = ['b', 'i', 'n', 'a', 'r', 'y']
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+    end
+
+    context 'when a String is given' do
+      it 'passes validation' do
+        expect(OpenAPIParser::SchemaValidator.validate('binary', schema, options)).to eq 'binary'
+      end
+    end
+
+    context 'when nil is given' do
+      it 'passes validation' do
+        expect(OpenAPIParser::SchemaValidator.validate(nil, schema, options)).to eq nil
+      end
+    end
+
+    context 'when string is not listed' do
+      let(:target) { { 'type' => ['integer', 'null'], 'format' => 'binary' } }
+
+      it 'raises a type-mismatch error' do
+        expect do
+          OpenAPIParser::SchemaValidator.validate(['b', 'i', 'n', 'a', 'r', 'y'], schema, options)
+        end.to raise_error(OpenAPIParser::ValidateError, /expected \["integer", "null"\]/)
+      end
+    end
+
+    context 'when coerce_value is on' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(coerce_value: true) }
+
+      it 'passes validation' do
+        value = ['b', 'i', 'n', 'a', 'r', 'y']
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+    end
+  end
+
+  describe 'discriminator defaultMapping semantic (3.2)' do
+    let(:options) { ::OpenAPIParser::SchemaValidator::Options.new }
+
+    def pet_schema(discriminator, version = '3.2.0', config = {})
+      raw = {
+        'openapi' => version,
+        'info' => { 'title' => 'test', 'version' => '1.0' },
+        'paths' => {},
+        'components' => {
+          'schemas' => {
+            'Pet' => {
+              'oneOf' => [
+                { '$ref' => '#/components/schemas/Cat' },
+                { '$ref' => '#/components/schemas/Dog' },
+              ],
+              'discriminator' => discriminator,
+            },
+            'Cat' => {
+              'type' => 'object',
+              'required' => ['meow'],
+              'properties' => { 'petType' => { 'type' => 'string' }, 'meow' => { 'type' => 'string' } },
+            },
+            'Dog' => {
+              'type' => 'object',
+              'required' => ['bark'],
+              'properties' => { 'petType' => { 'type' => 'string' }, 'bark' => { 'type' => 'string' } },
+            },
+          },
+        },
+      }
+      OpenAPIParser.parse(raw, { strict_reference_validation: false }.merge(config)).components.schemas['Pet']
+    end
+
+    context 'when the discriminator property matches a mapping' do
+      it 'accepts the value that matches the mapped member' do
+        schema = pet_schema('propertyName' => 'petType', 'defaultMapping' => 'Dog')
+        value = { 'petType' => 'Cat', 'meow' => 'meow' }
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+    end
+
+    context 'when the discriminator property value matches no schema' do
+      it 'accepts the value that matches the defaultMapping member' do
+        schema = pet_schema('propertyName' => 'petType', 'defaultMapping' => 'Dog')
+        value = { 'petType' => 'Hamster', 'bark' => 'woof' }
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+
+      it 'reports the defaultMapping member error when no member matches' do
+        schema = pet_schema('propertyName' => 'petType', 'defaultMapping' => 'Dog')
+        expect do
+          OpenAPIParser::SchemaValidator.validate({ 'petType' => 'Hamster' }, schema, options)
+        end.to raise_error(OpenAPIParser::NotExistRequiredKey, /Dog missing required parameters: bark/)
+      end
+    end
+
+    context 'when the discriminator property is absent' do
+      it 'accepts the value that matches the defaultMapping member' do
+        schema = pet_schema('propertyName' => 'petType', 'defaultMapping' => 'Dog')
+        value = { 'bark' => 'woof' }
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+    end
+
+    context 'when an explicit mapping points at a missing schema' do
+      it 'accepts the value that matches a member' do
+        schema = pet_schema('propertyName' => 'petType', 'mapping' => { 'hamster' => '#/components/schemas/Hamster' }, 'defaultMapping' => 'Dog')
+        value = { 'petType' => 'hamster', 'bark' => 'woof' }
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+
+      it 'reports the composition error when no member matches' do
+        schema = pet_schema('propertyName' => 'petType', 'mapping' => { 'hamster' => '#/components/schemas/Hamster' }, 'defaultMapping' => 'Dog')
+        expect do
+          OpenAPIParser::SchemaValidator.validate({ 'petType' => 'hamster' }, schema, options)
+        end.to raise_error(OpenAPIParser::NotOneOf)
+      end
+    end
+
+    context 'when defaultMapping is a full reference' do
+      it 'uses the referenced member error' do
+        schema = pet_schema('propertyName' => 'petType', 'defaultMapping' => '#/components/schemas/Dog')
+        expect do
+          OpenAPIParser::SchemaValidator.validate({}, schema, options)
+        end.to raise_error(OpenAPIParser::NotExistRequiredKey, /Dog missing required parameters: bark/)
+      end
+    end
+
+    context 'in a 3.1 document' do
+      it 'does not use defaultMapping as an error hint' do
+        schema = pet_schema({ 'propertyName' => 'petType', 'defaultMapping' => 'Dog' }, '3.1.0')
+        expect do
+          OpenAPIParser::SchemaValidator.validate({ 'petType' => 'Hamster' }, schema, options)
+        end.to raise_error(OpenAPIParser::NotOneOf)
+      end
+
+      it 'uses defaultMapping as an error hint with allow_3_2_features' do
+        schema = pet_schema({ 'propertyName' => 'petType', 'defaultMapping' => 'Dog' }, '3.1.0', { allow_3_2_features: true })
+        expect do
+          OpenAPIParser::SchemaValidator.validate({}, schema, options)
+        end.to raise_error(OpenAPIParser::NotExistRequiredKey, /Dog missing required parameters: bark/)
+      end
+    end
+
+    context 'without defaultMapping' do
+      it 'accepts a matching value without the discriminator property' do
+        schema = pet_schema('propertyName' => 'petType')
+        value = { 'bark' => 'woof' }
+        expect(OpenAPIParser::SchemaValidator.validate(value, schema, options)).to eq value
+      end
+
+      it 'reports the composition error when the discriminator value is unmapped' do
+        schema = pet_schema('propertyName' => 'petType')
+        expect do
+          OpenAPIParser::SchemaValidator.validate({ 'petType' => 'Hamster' }, schema, options)
+        end.to raise_error(OpenAPIParser::NotOneOf)
+      end
     end
   end
 end

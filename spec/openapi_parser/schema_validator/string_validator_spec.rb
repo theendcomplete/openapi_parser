@@ -35,7 +35,7 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
         it do
           expect { subject }.to raise_error do |e|
             expect(e).to be_kind_of(OpenAPIParser::InvalidPattern)
-            expect(e.message).to end_with("pattern [0-9]+:[0-9]+ does not match value: #{invalid_str}")
+            expect(e.message).to end_with("pattern [0-9]+:[0-9]+ does not match value: #{invalid_str.inspect}")
           end
         end
       end
@@ -54,7 +54,7 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
         it do
           expect { subject }.to raise_error do |e|
             expect(e).to be_kind_of(OpenAPIParser::InvalidPattern)
-            expect(e.message).to end_with("pattern [0-9]+:[0-9]+ does not match value: #{invalid_str}, example: 11:22")
+            expect(e.message).to end_with("pattern [0-9]+:[0-9]+ does not match value: #{invalid_str.inspect}, example: 11:22")
           end
         end
       end
@@ -89,7 +89,7 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
           it do
             expect { subject }.to raise_error do |e|
               expect(e).to be_kind_of(OpenAPIParser::MoreThanMaxLength)
-              expect(e.message).to end_with("#{value} is longer than max length")
+              expect(e.message).to end_with("#{value.inspect} is longer than max length")
             end
           end
         end
@@ -121,7 +121,7 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
           it do
             expect { subject }.to raise_error do |e|
               expect(e).to be_kind_of(OpenAPIParser::LessThanMinLength)
-              expect(e.message).to end_with("#{value} is shorter than min length")
+              expect(e.message).to end_with("#{value.inspect} is shorter than min length")
             end
           end
         end
@@ -155,7 +155,7 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
         it do
           expect { subject }.to raise_error do |e|
             expect(e).to be_kind_of(OpenAPIParser::InvalidEmailFormat)
-            expect(e.message).to end_with("email address format does not match value: not_email")
+            expect(e.message).to end_with("email address format does not match value: \"not_email\"")
           end
         end
       end
@@ -176,21 +176,289 @@ RSpec.describe OpenAPIParser::SchemaValidator::StringValidator do
     end
 
     context 'correct' do
-      let(:params) { { 'uuid_str' => 'fd33fb1e-b1f6-401e-994d-8a2545e1aef7' } }
-      it { expect(subject).to eq({ 'uuid_str' => 'fd33fb1e-b1f6-401e-994d-8a2545e1aef7' }) }
+      context 'lowercase' do
+        let(:params) { { 'uuid_str' => 'fd33fb1e-b1f6-401e-994d-8a2545e1aef7' } }
+        it { expect(subject).to eq({ 'uuid_str' => 'fd33fb1e-b1f6-401e-994d-8a2545e1aef7' }) }
+      end
+
+      context 'uppercase' do
+        let(:params) { { 'uuid_str' => 'FD33FB1E-B1F6-401E-994D-8A2545E1AEF7' } }
+        it { expect(subject).to eq({ 'uuid_str' => 'FD33FB1E-B1F6-401E-994D-8A2545E1AEF7' }) }
+      end
     end
 
     context 'invalid' do
-      context 'error pattern' do
-        let(:value) { 'not_uuid' }
-        let(:params) { { 'uuid_str' => value } }
+      %w[
+        not_uuid
+        zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz
+        204730d-fd3f5-364b-9aeb-d1372aba0d35
+        204730df_d3f5_364b_9aeb_d1372aba0d35
+        204730df-d3f5-364b-9aeb-d1372aba0d35-deadbeef
+        deadbeef-204730df-d3f5-364b-9aeb-d1372aba0d35
+      ].each do |invalid_uuid|
+        context 'error pattern' do
+          let(:params) { { 'uuid_str' => invalid_uuid } }
+
+          it do
+            expect { subject }.to raise_error do |e|
+              expect(e).to be_kind_of(OpenAPIParser::InvalidUUIDFormat)
+              expect(e.message).to end_with("Value: \"#{invalid_uuid}\" is not conformant with UUID format")
+            end
+          end
+        end
+      end
+    end
+  end
+
+  describe 'validate date format' do
+    subject { OpenAPIParser::SchemaValidator.validate(params, target_schema, options) }
+
+    let(:params) { {} }
+    let(:replace_schema) do
+      {
+        date_str: {
+          type: 'string',
+          format: 'date',
+        },
+      }
+    end
+
+    context 'correct' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(coerce_value: true, date_coerce_class: date_coerce_class) }
+      let(:params) { { 'date_str' => '2021-02-12' } }
+
+      context 'when date_coerce_class is nil' do
+        let(:date_coerce_class) { nil }
+
+        it 'return String' do
+          expect(subject).to eq({ 'date_str' => '2021-02-12' })
+        end
+      end
+
+      context 'when date_coerce_class is Date' do
+        let(:date_coerce_class) { Date }
+
+        it 'return Date' do
+          expect(subject).to eq({ 'date_str' => Date.iso8601('2021-02-12') })
+        end
+      end
+    end
+
+    context 'invalid' do
+      context 'arbitrary string' do
+        let(:value) { 'not_date' }
+        let(:params) { { 'date_str' => value } }
 
         it do
           expect { subject }.to raise_error do |e|
-            expect(e).to be_kind_of(OpenAPIParser::InvalidUUIDFormat)
-            expect(e.message).to end_with("Value: not_uuid is not conformant with UUID format")
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"#{value}\" is not conformant with date format")
           end
         end
+      end
+      context 'incomplete date string (2 digit year)' do
+        let(:value) { '12-12-12' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"#{value}\" is not conformant with date format")
+          end
+        end
+      end
+      context 'invalid date string format (/ separator)' do
+        let(:value) { '12/12/12' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"#{value}\" is not conformant with date format")
+          end
+        end
+      end
+
+      context 'date with YY-MM-DD' do
+        let(:value) { '21-02-12' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"21-02-12\" is not conformant with date format")
+          end
+        end
+      end
+
+      context 'date with YYYYMMDD' do
+        let(:value) { '20210212' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"20210212\" is not conformant with date format")
+          end
+        end
+      end
+
+      context 'date with YYMMDD' do
+        let(:value) { '210212' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"210212\" is not conformant with date format")
+          end
+        end
+      end
+
+      context 'datetime' do
+        let(:value) { '2021-02-12T12:59:00.000+09:00' }
+        let(:params) { { 'date_str' => value } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"2021-02-12T12:59:00.000+09:00\" is not conformant with date format")
+          end
+        end
+      end
+    end
+
+    context 'when allow_empty_date_and_datetime is true' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(allow_empty_date_and_datetime: true) }
+
+      context 'empty string' do
+        let(:params) { { 'date_str' => '' } }
+        it { expect(subject).to eq({ 'date_str' => '' }) }
+      end
+    end
+
+    context 'when allow_empty_date_and_datetime is false' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(allow_empty_date_and_datetime: false) }
+
+      context 'empty string' do
+        let(:params) { { 'date_str' => '' } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateFormat)
+            expect(e.message).to end_with("Value: \"\" is not conformant with date format")
+          end
+        end
+      end
+    end
+  end
+
+  describe 'validate date-time format' do
+    subject { OpenAPIParser::SchemaValidator.validate(params, target_schema, options) }
+
+    let(:replace_schema) do
+      {
+        datetime_str: {
+          type: 'string',
+          format: 'date-time',
+        },
+      }
+    end
+
+    context 'correct' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(coerce_value: true, datetime_coerce_class: datetime_coerce_class) }
+      let(:params) { { 'datetime_str' => '2022-01-01T12:59:00.000+09:00' } }
+
+      context 'when datetime_coerce_class is nil' do
+        let(:datetime_coerce_class) { nil }
+
+        it 'return String' do
+          expect(subject).to eq({ 'datetime_str' => '2022-01-01T12:59:00.000+09:00' })
+        end
+      end
+
+      context 'when datetime_coerce_class is Time' do
+        let(:datetime_coerce_class) { Time }
+
+        it 'return Time' do
+          expect(subject).to eq({ 'datetime_str' => DateTime.rfc3339('2022-01-01T12:59:00.000+09:00').to_time })
+        end
+      end
+
+      context 'when datetime_coerce_class is DateTime' do
+        let(:datetime_coerce_class) { DateTime }
+
+        it 'return DateTime' do
+          expect(subject).to eq({ 'datetime_str' => DateTime.rfc3339('2022-01-01T12:59:00.000+09:00') })
+        end
+      end
+    end
+
+    context 'invalid' do
+      context 'arbitrary string' do
+        let(:params) { { 'datetime_str' => 'not_date' } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateTimeFormat)
+            expect(e.message).to end_with("Value: \"not_date\" is not conformant with date-time format")
+          end
+        end
+      end
+
+      context 'datetime without timezone' do
+        let(:params) { { 'datetime_str' => '2022-01-01T12:59:00.000' } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateTimeFormat)
+            expect(e.message).to end_with("Value: \"2022-01-01T12:59:00.000\" is not conformant with date-time format")
+          end
+        end
+      end
+    end
+
+    context 'when allow_empty_date_and_datetime is true' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(allow_empty_date_and_datetime: true) }
+
+      context 'empty string' do
+        let(:params) { { 'datetime_str' => '' } }
+        it { expect(subject).to eq({ 'datetime_str' => '' }) }
+      end
+    end
+
+    context 'when allow_empty_date_and_datetime is false' do
+      let(:options) { ::OpenAPIParser::SchemaValidator::Options.new(allow_empty_date_and_datetime: false) }
+
+      context 'empty string' do
+        let(:params) { { 'datetime_str' => '' } }
+
+        it do
+          expect { subject }.to raise_error do |e|
+            expect(e).to be_kind_of(OpenAPIParser::InvalidDateTimeFormat)
+            expect(e.message).to end_with("Value: \"\" is not conformant with date-time format")
+          end
+        end
+      end
+    end
+  end
+
+  describe 'validate binary format' do
+    subject { OpenAPIParser::SchemaValidator.validate(params, target_schema, options) }
+
+    let(:replace_schema) do
+      {
+        binary: {
+          type: 'string',
+          format: 'binary',
+        },
+      }
+    end
+
+    context 'correct' do
+      context 'arbitrary object except string' do
+        let(:params) { { 'binary' => ['b', 'i', 'n', 'a', 'r', 'y'] } }
+        it { expect(subject).to eq({ 'binary' => ['b', 'i', 'n', 'a', 'r', 'y'] }) }
       end
     end
   end
